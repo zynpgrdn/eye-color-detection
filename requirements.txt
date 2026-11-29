@@ -1,0 +1,5 @@
+opencv-python>=4.8,<5   # OpenCV 5 pip paketi Haar cascade dosyalarını içermiyor
+numpy
+streamlit>=1.40
+streamlit-webrtc        # canlı kamera sekmesi için (isteğe bağlı)
+mediapipe               # isteğe bağlı: models/face_landmarker.task ile birlikte
