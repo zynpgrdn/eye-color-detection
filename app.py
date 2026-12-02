@@ -77,6 +77,8 @@ if not mediapipe_available():
 wb_mode = st.sidebar.radio("Beyaz dengesi", WB_MODES,
                            help="sklera: göz akını beyaz referans alır (önerilen)")
 debug = st.sidebar.checkbox("Ara adımları göster", value=True)
+mirror = st.sidebar.checkbox("Kamerayı aynala (yatay çevir)", value=False,
+                             help="Kamera görüntüsü ters görünüyorsa bu kutuyu işaretleyin ya da kaldırın")
 
 detector = get_detector(backend)
 
@@ -127,6 +129,8 @@ with tab_cam:
     shot = st.camera_input("Fotoğraf çekin (yüzünüzü kameraya yaklaştırın, iyi ışık alın)")
     if shot:
         img = cv2.imdecode(np.frombuffer(shot.getvalue(), np.uint8), cv2.IMREAD_COLOR)
+        if mirror:
+            img = cv2.flip(img, 1)   # 1 = yatay çevir
         show_result(analyze_image(img, detector, white_balance=wb_mode, debug=debug), debug)
 
 # ------------------------------------------------------------------ canlı kamera
@@ -141,9 +145,12 @@ with tab_live:
         state = {"i": 0, "last": None, "history": []}
         lock = threading.Lock()
         live_wb = wb_mode  # callback başka thread'de çalışır, st.* çağırmamalı
+        live_mirror = mirror
 
         def callback(frame):
             img = frame.to_ndarray(format="bgr24")
+            if live_mirror:
+                img = cv2.flip(img, 1)   # analizden önce çevir, böylece yazılar ters çıkmaz
             with lock:
                 state["i"] += 1
                 run = state["i"] % 3 == 0

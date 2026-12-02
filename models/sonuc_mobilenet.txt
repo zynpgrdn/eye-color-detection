@@ -1,0 +1,18 @@
+Model: mobilenet
+En iyi doğrulama doğruluğu: 76.5%
+Test doğruluğu: 71.4%  (571/800)
+
+Sınıf bazında (recall = doğru bilinen / o sınıftaki toplam, precision = doğru / o sınıf dediği):
+  kahverengi  recall  77.9%   precision  91.0%   (n=258)
+  ela         recall  62.0%   precision  44.1%   (n=108)
+  yesil       recall  82.4%   precision  64.0%   (n=108)
+  mavi        recall  75.2%   precision  76.1%   (n=165)
+  gri         recall  55.9%   precision  72.0%   (n=161)
+
+Karışıklık matrisi (satır = gerçek, sütun = tahmin):
+            kahverengi ela        yesil      mavi       gri        
+kahverengi  201        46         1          7          3          
+ela         15         67         19         6          1          
+yesil       0          12         89         1          6          
+mavi        2          8          6          124        25         
+gri         3          19         24         25         90         
