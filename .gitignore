@@ -7,3 +7,11 @@ yuz_test_roboflow_cizimler*/
 yuz_test_roboflow_sonuclari*.csv
 Eye Color*/
 eye_color*/
+
+ubiris1/
+ubiris_etiketli/
+veri_seti/
+hatalar_sifirdan/
+hatalar_mobilenet/
+__pycache__/
+.idea/
