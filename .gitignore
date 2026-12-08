@@ -1,1 +1,9 @@
 eye_color.v1i.yolov8.zip
+
+yuz_test/
+yuz_test_cizimler/
+yuz_test_sonuclari.csv
+yuz_test_roboflow_cizimler*/
+yuz_test_roboflow_sonuclari*.csv
+Eye Color*/
+eye_color*/
