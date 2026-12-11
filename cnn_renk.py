@@ -83,9 +83,17 @@ def model_adlari() -> list[str]:
     return [m["ad"] for m in _yukle()] if modeller_hazir() else []
 
 
-def goz_kirp(img: np.ndarray, goz: dict) -> np.ndarray | None:
-    """Gözü, eğitimdeki kırpıntılara benzer şekilde (göz kutusu + %10 pay) kırpar."""
+def goz_kirp(img: np.ndarray, goz: dict, kat: float = 0.0) -> np.ndarray | None:
+    """Gözü kırpar.
+    kat = 0: göz kutusu + %10 pay (varsayılan, eğitimdeki kırpıntılara benzetmek için).
+    kat > 0: iris merkezinde, kenarı kat × iris yarıçapı olan kare (irise daha yakın kırpma)."""
     H, W = img.shape[:2]
+    if kat and goz.get("radius"):
+        cx, cy = goz["center"]
+        yarim = max(int(kat * goz["radius"] / 2), 4)
+        x0, y0 = max(int(cx) - yarim, 0), max(int(cy) - yarim, 0)
+        x1, y1 = min(int(cx) + yarim, W), min(int(cy) + yarim, H)
+        return img[y0:y1, x0:x1] if x1 - x0 >= 8 and y1 - y0 >= 8 else None
     bx, by, bw, bh = goz["box"]
     if bw < 4 or bh < 4:
         cx, cy = goz["center"]
@@ -100,9 +108,9 @@ def goz_kirp(img: np.ndarray, goz: dict) -> np.ndarray | None:
     return img[y0:y1, x0:x1]
 
 
-def tahmin(img_bgr: np.ndarray, goz: dict) -> dict:
+def tahmin(img_bgr: np.ndarray, goz: dict, kat: float = 0.0) -> dict:
     """Bir göz için CNN tahmini. Dönüş: {label, confidence, probs, crop}"""
-    kirp = goz_kirp(img_bgr, goz)
+    kirp = goz_kirp(img_bgr, goz, kat)
     if kirp is None:
         return {"label": "Belirsiz", "confidence": 0.0, "probs": {}, "crop": None}
     import torch

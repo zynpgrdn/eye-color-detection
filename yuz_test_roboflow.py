@@ -27,6 +27,7 @@ import cv2
 import numpy as np
 
 import cnn_renk
+import goz_bul
 from dataset_hazirla import GORUNTU_UZANTILARI, SINIF_ESLEME, Kaynak, kaynak_adi, yaml_siniflar
 from detector import EyeDetector
 from egit import grup_adi
@@ -35,8 +36,9 @@ from preprocess import resize_max
 from yuz_test import SINIFLAR, eslestir, matris_yaz
 
 
-def test_gruplari():
-    """Her iki modelin bölmesinde de test olan, hiçbirinde eğitim/doğrulama olmayan gruplar."""
+def test_gruplari(bolum="test"):
+    """Her iki modelin bölmesinde de istenen bölümde (test ya da val) olan, başka hiçbir bölümde
+    olmayan gruplar. val: düzeltmeleri denemek için; test: en sonda bir kez ölçmek için."""
     yollar = [y for y in ("models_224/bolunme.json", "models/bolunme.json") if os.path.exists(y)]
     if not yollar:
         raise SystemExit("bolunme.json bulunamadı (models_224/ veya models/). Önce egit.py çalışmış olmalı.")
@@ -44,10 +46,11 @@ def test_gruplari():
     for y in yollar:
         with open(y, encoding="utf-8") as f:
             b = json.load(f)
-        t = {grup_adi(p) for p, _ in b["test"]}
+        t = {grup_adi(p) for p, _ in b[bolum]}
         test = t if test is None else test & t
-        for bolum in ("train", "val"):
-            egitim |= {grup_adi(p) for p, _ in b.get(bolum, [])}
+        for diger in ("train", "val", "test"):
+            if diger != bolum:
+                egitim |= {grup_adi(p) for p, _ in b.get(diger, [])}
     print(f"Bölme dosyaları: {', '.join(yollar)}")
     return test - egitim
 
@@ -122,15 +125,23 @@ def main():
     ap.add_argument("--wb", default="sklera")
     ap.add_argument("--max-goz-orani", type=float, default=0.25,
                     help="yüz fotoğrafı sayılması için en büyük göz kutusunun en fazla görüntü genişliğine oranı")
+    ap.add_argument("--bolum", default="test", choices=["val", "test"],
+                    help="val: düzeltmeyi denemek için doğrulama fotoğrafları; test: son ölçüm")
+    ap.add_argument("--yedek", action="store_true",
+                    help="göz bulunamazsa büyütme+boşluk ve OpenCV yedeğiyle yeniden dene (goz_bul.py)")
+    ap.add_argument("--kirp", type=float, default=0.0,
+                    help="CNN kırpması: 0 = göz kutusu (varsayılan), >0 = kenarı kirp × iris yarıçapı olan kare")
     a = ap.parse_args()
 
-    gruplar = test_gruplari()
+    gruplar = test_gruplari(a.bolum)
+    ek = f"_{a.bolum}" + ("_yedekli" if a.yedek else "") + (f"_kirp{a.kirp:g}" if a.kirp else "")
+    print(f"Bölüm: {a.bolum} · yeniden deneme: {'açık' if a.yedek else 'kapalı'}")
     ornekler, atlanan = [], Counter()
     for kaynak in a.kaynaklar:
         o, at = yolo_ornekleri(kaynak, gruplar)
         ornekler += o
         atlanan.update(at)
-    print(f"Test grubundan {len(ornekler)} orijinal fotoğraf bulundu."
+    print(f"{a.bolum} grubundan {len(ornekler)} orijinal fotoğraf bulundu."
           + (" Atlananlar: " + ", ".join(f"{k} {v}" for k, v in atlanan.items()) if atlanan else ""))
     if not ornekler:
         raise SystemExit("Hiç test fotoğrafı eşleşmedi. Zip, eğitimde kullandığınız YOLO zip'i mi?")
@@ -138,32 +149,39 @@ def main():
     cnn_var = cnn_renk.modeller_hazir()
     yontemler = ["hsv"] + (["cnn"] if cnn_var else [])
     detector = EyeDetector(a.backend)
-    os.makedirs("yuz_test_roboflow_cizimler", exist_ok=True)
+    cizim_klasoru = f"yuz_test_roboflow_cizimler{ek}"
+    os.makedirs(cizim_klasoru, exist_ok=True)
+    denemeler = Counter()
     satirlar = []
     for i, (k, goruntu, gercek, oran) in enumerate(ornekler, 1):
         img = cv2.imdecode(np.frombuffer(k.oku(goruntu), np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             continue
-        res = analyze_image(img, detector, white_balance=a.wb)
+        if a.yedek:
+            res, img, deneme = goz_bul.analiz_et(img, detector, white_balance=a.wb)
+        else:
+            res = analyze_image(img, detector, white_balance=a.wb)
+            deneme = "orijinal" if res["eyes"] else "bulunamadı"
         goz = len(res["eyes"])
         hsv = eslestir(res["overall"]["label"]) if goz else "belirsiz"
         cnn = "belirsiz"
         if cnn_var and goz:
             kucuk = resize_max(img)
-            cnn = eslestir(cnn_renk.gozleri_birlestir([cnn_renk.tahmin(kucuk, e) for e in res["eyes"]])["label"])
+            cnn = eslestir(cnn_renk.gozleri_birlestir([cnn_renk.tahmin(kucuk, e, a.kirp) for e in res["eyes"]])["label"])
         yuz = oran <= a.max_goz_orani
         satirlar.append({"dosya": goruntu, "gercek": gercek, "goz_kutusu_orani": round(oran, 3),
-                         "yuz_fotografi": yuz, "goz_sayisi": goz, "hsv": hsv, "cnn": cnn})
+                         "yuz_fotografi": yuz, "goz_sayisi": goz, "deneme": deneme, "hsv": hsv, "cnn": cnn})
         if yuz:
+            denemeler[deneme] += 1
             ciz = res["annotated"].copy()
             cv2.putText(ciz, f"gercek: {gercek}  HSV: {hsv}  CNN: {cnn}", (10, 25),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2, cv2.LINE_AA)
             cv2.imencode(".jpg", ciz)[1].tofile(
-                os.path.join("yuz_test_roboflow_cizimler", f"{gercek}__{kaynak_adi(goruntu)}.jpg"))
+                os.path.join(cizim_klasoru, f"{deneme.split()[0].replace('+', '_')}__{gercek}__{kaynak_adi(goruntu)}.jpg"))
         if i % 10 == 0 or i == len(ornekler):
             print(f"  işlendi {i}/{len(ornekler)}")
 
-    with open("yuz_test_roboflow_sonuclari.csv", "w", newline="", encoding="utf-8-sig") as f:
+    with open(f"yuz_test_roboflow_sonuclari{ek}.csv", "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(satirlar[0]))
         w.writeheader()
         w.writerows(satirlar)
@@ -171,9 +189,10 @@ def main():
     ozet("TÜM test fotoğrafları (yakın plan göz fotoğrafları dahil)", satirlar, yontemler)
     yuzler = [r for r in satirlar if r["yuz_fotografi"]]
     ozet(f"YÜZ fotoğrafları (göz kutusu ≤ görüntünün %{a.max_goz_orani * 100:.0f}'i)", yuzler, yontemler)
+    print("    gözün bulunduğu deneme (yüz fotoğrafları): " + ", ".join(f"{k} {v}" for k, v in denemeler.items()))
     for y in yontemler:
         matris_yaz(f"YÜZ fotoğrafları · {y.upper()}", yuzler, y)
-    print("\nAyrıntı: yuz_test_roboflow_sonuclari.csv · yüz fotoğraflarının çizimleri: yuz_test_roboflow_cizimler/")
+    print(f"\nAyrıntı: yuz_test_roboflow_sonuclari{ek}.csv · yüz fotoğraflarının çizimleri: {cizim_klasoru}/")
 
 
 if __name__ == "__main__":

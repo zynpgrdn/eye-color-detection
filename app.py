@@ -3,16 +3,15 @@
 Çalıştırma:  streamlit run app.py
 """
 import os
-import tempfile
-import threading
 
 import cv2
 import numpy as np
 import streamlit as st
 
 import cnn_renk
+import goz_bul
 from detector import EyeDetector, mediapipe_available
-from pipeline import WB_MODES, analyze_image, analyze_video
+from pipeline import WB_MODES, analyze_image
 from preprocess import resize_max
 
 YONTEM_HSV, YONTEM_CNN, YONTEM_IKISI = "HSV kuralları", "CNN (eğitilmiş model)", "İkisi yan yana"
@@ -41,7 +40,7 @@ def cnn_ekle(img_bgr, res: dict, yontem: str) -> dict:
     img = resize_max(img_bgr)
     sonuclar = []
     for e in res["eyes"]:
-        e["cnn"] = cnn_renk.tahmin(img, e)
+        e["cnn"] = cnn_renk.tahmin(img, e, CNN_KAT)
         sonuclar.append(e["cnn"])
         bx, by, bw, bh = e["box"]
         cv2.putText(res["annotated"], "CNN: " + _ascii(e["cnn"]["label"]), (bx, by + bh + 16),
@@ -116,13 +115,11 @@ def show_result(res: dict, debug: bool, yontem: str = YONTEM_HSV):
 
 # ------------------------------------------------------------------ sidebar
 st.sidebar.title("⚙️ Ayarlar")
-backends = ["auto", "opencv"] + (["mediapipe"] if mediapipe_available() else [])
-backend = st.sidebar.selectbox("Tespit yöntemi", backends,
-                               help="auto: model dosyası varsa MediaPipe, yoksa OpenCV (Haar + Hough)")
+CNN_KAT = 0.0   # CNN kırpması: göz kutusu + %10 pay
+backend = "auto"   # MediaPipe varsa onu, yoksa OpenCV (Haar + Hough) kullanır
+wb_mode = "sklera"  # göz akını beyaz referans alan beyaz dengesi
 if not mediapipe_available():
     st.sidebar.caption("MediaPipe için `models/face_landmarker.task` dosyasını indirin (README).")
-wb_mode = st.sidebar.radio("Beyaz dengesi", WB_MODES,
-                           help="sklera: göz akını beyaz referans alır (önerilen)")
 if cnn_renk.modeller_hazir():
     yontem = st.sidebar.radio("Renk yöntemi", [YONTEM_HSV, YONTEM_CNN, YONTEM_IKISI], index=2,
                               help="CNN: models_224 ve models klasörlerindeki eğitilmiş modellerin ortalaması")
@@ -130,15 +127,13 @@ else:
     yontem = YONTEM_HSV
     st.sidebar.caption("CNN için PyTorch ve models/ klasöründeki .pt dosyaları gerekli (egit.py).")
 debug = st.sidebar.checkbox("Ara adımları göster", value=True)
-mirror = st.sidebar.checkbox("Kamerayı aynala (yatay çevir)", value=False,
-                             help="Kamera görüntüsü ters görünüyorsa bu kutuyu işaretleyin ya da kaldırın")
 
 detector = get_detector(backend)
 
 st.title("👁️ Yüzden Göz Rengi Tespiti")
 st.caption("Yüz → göz → iris tespiti → renk kararı (HSV kuralları ve/veya eğitilmiş CNN modeli)")
 
-tab_photo, tab_video, tab_cam, tab_live = st.tabs(["📷 Fotoğraf", "🎞️ Video", "🤳 Kamera", "🔴 Canlı kamera"])
+tab_photo, tab_cam = st.tabs(["📷 Fotoğraf", "🤳 Kamera"])
 
 # ------------------------------------------------------------------ fotoğraf
 with tab_photo:
@@ -148,101 +143,24 @@ with tab_photo:
         if img is None:
             st.error("Görüntü okunamadı.")
         else:
-            res = analyze_image(img, detector, white_balance=wb_mode, debug=debug)
+            res, img, _ = goz_bul.analiz_et(img, detector, wb_mode, debug=debug)
             show_result(cnn_ekle(img, res, yontem), debug, yontem)
-
-# ------------------------------------------------------------------ video
-with tab_video:
-    vid = st.file_uploader("Video yükleyin", type=["mp4", "avi", "mov", "mkv"])
-    if yontem != YONTEM_HSV:
-        st.caption("Video sekmesi sadece HSV kurallarını kullanır.")
-    c1, c2 = st.columns(2)
-    every_n = c1.slider("Her kaçıncı kare analiz edilsin", 1, 30, 5)
-    max_frames = c2.slider("En fazla analiz edilecek kare", 10, 500, 120)
-    if vid and st.button("Analiz et"):
-        suffix = os.path.splitext(vid.name)[1] or ".mp4"
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as f:
-            f.write(vid.read())
-            path = f.name
-        bar = st.progress(0.0, text="Kareler analiz ediliyor...")
-        try:
-            vr = analyze_video(path, detector, every_n=every_n, max_frames=max_frames,
-                               white_balance=wb_mode, progress=lambda p: bar.progress(p))
-        finally:
-            os.unlink(path)
-        bar.empty()
-        st.metric("Göz rengi (çoğunluk oyu)", vr["label"],
-                  f"karelerin %{vr['agreement'] * 100:.0f}'i hemfikir", delta_color="off")
-        st.caption(f"{vr['frames']} kare analiz edildi.")
-        if vr["votes"]:
-            st.bar_chart(vr["votes"], horizontal=True, height=200)
-        if vr["best"]:
-            st.subheader("En güvenilir kare")
-            show_result(vr["best"], debug=False)
 
 # ------------------------------------------------------------------ kamera (tek kare)
 with tab_cam:
+    mirror = st.checkbox("Aynalı görüntü", value=True,
+                         help="Kamera önizlemesini ve çekilen fotoğrafı ayna gibi gösterir. Renk sonucunu değiştirmez.")
+    if mirror:
+        # st.camera_input tarayıcının kendi <video> öğesini kullanır (iframe değil), bu yüzden CSS ile çevrilebilir
+        st.markdown(
+            "<style>video, [data-testid='stCameraInput'] video, [data-testid='stCameraInputWebcamComponent'] video "
+            "{transform: scaleX(-1) !important; -webkit-transform: scaleX(-1) !important;}</style>",
+            unsafe_allow_html=True,
+        )
     shot = st.camera_input("Fotoğraf çekin (yüzünüzü kameraya yaklaştırın, iyi ışık alın)")
     if shot:
         img = cv2.imdecode(np.frombuffer(shot.getvalue(), np.uint8), cv2.IMREAD_COLOR)
         if mirror:
-            img = cv2.flip(img, 1)   # 1 = yatay çevir
-        res = analyze_image(img, detector, white_balance=wb_mode, debug=debug)
+            img = cv2.flip(img, 1)   # sonuç görüntüsü de önizlemeyle aynı yönde olsun
+        res, img, _ = goz_bul.analiz_et(img, detector, wb_mode, debug=debug)
         show_result(cnn_ekle(img, res, yontem), debug, yontem)
-
-# ------------------------------------------------------------------ canlı kamera
-with tab_live:
-    try:
-        import av
-        from streamlit_webrtc import WebRtcMode, webrtc_streamer
-    except ImportError:
-        st.info("Canlı kamera için: `pip install streamlit-webrtc`")
-    else:
-        st.caption("Her 3 karede bir analiz yapılır, sonuç son 15 analizin çoğunluk oyudur.")
-        state = {"i": 0, "last": None, "history": [], "cnn_history": []}
-        lock = threading.Lock()
-        live_wb = wb_mode  # callback başka thread'de çalışır, st.* çağırmamalı
-        live_mirror = mirror
-        live_yontem = yontem
-
-        def callback(frame):
-            img = frame.to_ndarray(format="bgr24")
-            if live_mirror:
-                img = cv2.flip(img, 1)   # analizden önce çevir, böylece yazılar ters çıkmaz
-            with lock:
-                state["i"] += 1
-                run = state["i"] % 3 == 0
-            if run:
-                res = cnn_ekle(img, analyze_image(img, detector, white_balance=live_wb), live_yontem)
-                with lock:
-                    state["last"] = res["annotated"]
-                    lbl = res["overall"]["label"]
-                    if res["overall"]["confidence"] > 0:
-                        state["history"] = (state["history"] + [lbl])[-15:]
-                    co = res.get("cnn_overall")
-                    if co and co["confidence"] > 0:
-                        state["cnn_history"] = (state["cnn_history"] + [co["label"]])[-15:]
-            with lock:
-                out = state["last"] if state["last"] is not None else img
-                hist = list(state["history"])
-                cnn_hist = list(state["cnn_history"])
-            satirlar = []
-            if hist and live_yontem != YONTEM_CNN:
-                satirlar.append(("HSV: " if cnn_hist else "Sonuc: ") + _ascii(max(set(hist), key=hist.count)))
-            if cnn_hist:
-                satirlar.append("CNN: " + _ascii(max(set(cnn_hist), key=cnn_hist.count)))
-            if satirlar:
-                out = out.copy()
-                for j, txt in enumerate(reversed(satirlar)):
-                    y = out.shape[0] - 15 - j * 30
-                    cv2.putText(out, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
-                    cv2.putText(out, txt, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
-            return av.VideoFrame.from_ndarray(out, format="bgr24")
-
-        webrtc_streamer(
-            key="live",
-            mode=WebRtcMode.SENDRECV,
-            video_frame_callback=callback,
-            media_stream_constraints={"video": True, "audio": False},
-            async_processing=True,
-        )

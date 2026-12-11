@@ -15,3 +15,6 @@ hatalar_sifirdan/
 hatalar_mobilenet/
 __pycache__/
 .idea/
+
+.agents/
+.claude/
